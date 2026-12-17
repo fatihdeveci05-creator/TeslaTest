@@ -18,11 +18,20 @@ $ErrorActionPreference = 'Stop'
 
 $d = Get-Disk -Number $Disk
 if ($d.BusType -ne 'USB') { throw "Disk $Disk USB degil (BusType=$($d.BusType)). Durdum." }
-if ($d.LogicalSectorSize -ne 512) { throw "Mantiksal sektor 512 degil: $($d.LogicalSectorSize). Durdum." }
-if ($d.Size % 512 -ne 0) { throw "Disk boyu sektore tam bolunmuyor." }
+$lss = [int64]$d.LogicalSectorSize
+if (-not $lss -or $lss -eq 0) { $lss = 512; Write-Warning 'Sektor boyu okunamadi, 512 varsayildi.' }
+if ($lss -ne 512) { throw "Mantiksal sektor 512 degil: $lss. Durdum." }
 
-$N = [int64]($d.Size / 512)
+$size = [int64]$d.Size
+if (-not $size -or $size -eq 0) {
+  $size = [int64](Get-CimInstance Win32_DiskDrive | Where-Object { $_.Index -eq $Disk } | Select-Object -ExpandProperty Size)
+  if (-not $size) { throw 'Disk boyu okunamadi. Durdum.' }
+}
+if ($size % 512 -ne 0) { throw 'Disk boyu sektore tam bolunmuyor.' }
+
+$N = [int64]($size / 512)
 $offTail = ($N - 2) * 512
+Write-Host "Disk: $Disk  $($d.FriendlyName)  N=$N  sektor=$lss"
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $bakHead = Join-Path $OutDir 'yedek-sektor0.bin'
@@ -31,7 +40,7 @@ $bakTail = Join-Path $OutDir 'yedek-N2.bin'
 $vol = Get-Partition -DiskNumber $Disk | Where-Object { $_.DriveLetter } | Select-Object -First 1
 if ($vol) {
   try { fsutil volume dismount "$($vol.DriveLetter):" | Out-Null; Write-Host "Birim ayrildi: $($vol.DriveLetter):" } catch { Write-Warning "Birim ayrilamadi: $($_.Exception.Message)" }
-}
+} else { Write-Host 'Bagli birim yok, ayirmaya gerek yok.' }
 
 function Read-Off([int64]$off) {
   $fs = [IO.File]::Open("\\.\PhysicalDrive$Disk", 'Open', 'Read', 'ReadWrite')
@@ -64,8 +73,6 @@ if ($Mode -eq 'write') {
   if ($Command.Length -lt 8) { throw "-Command bos." }
   if (($sigLen = 24 + 1 + $Command.Length) -gt 512) { throw "Komut 512 bayta sigmiyor." }
   if ($Command -match '"') { Write-Warning 'Komutta cift tirnak var; udev tirsiz bekler.' }
-
-  Write-Host "Disk: $Disk  $($d.FriendlyName)  N=$N"
 
   Write-Host "Sektor 0 yedekleniyor..."
   try { [IO.File]::WriteAllBytes($bakHead, (Read-Off 0)); Write-Host ("Sektor 0  : " + (Get-FileHash $bakHead -Algorithm SHA256).Hash) }
